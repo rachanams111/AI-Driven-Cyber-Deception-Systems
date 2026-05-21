@@ -7,6 +7,8 @@ python-dateutil
 requests
 streamlit
 pydeck
+plotly
+kaleido
 geoip2
 watchdog
 scikit-learn

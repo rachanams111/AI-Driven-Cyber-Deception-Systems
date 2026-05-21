@@ -1,0 +1,27 @@
+{
+  "fingerprint": {
+    "os": "Ubuntu",
+    "kernel": "5.15.0",
+    "mode": "snappy"
+  },
+  "profile": {
+    "session_id": "sample-session",
+    "action": "latency:snappy",
+    "ts": 1700000000,
+    "profile": {
+      "latency": {
+        "mode": "snappy",
+        "keystroke_delay": 0.01
+      }
+    }
+  },
+  "nmap": {
+    "available": false,
+    "reason": "nmap binary not found"
+  },
+  "nmap_guess": null,
+  "similarity": null
+}
+
+
+

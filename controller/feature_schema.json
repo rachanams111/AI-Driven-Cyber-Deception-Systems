@@ -5,6 +5,10 @@
     "unique_cmds",
     "downloads",
     "reward",
+    "cmd_rate",
+    "cmd_entropy",
+    "burstiness",
+    "recent_unique_ratio",
     "dummy1",
     "dummy2",
     "dummy3"

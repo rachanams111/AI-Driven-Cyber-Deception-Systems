@@ -1,12 +1,46 @@
 # streamlit_app.py
-import streamlit as st
-import pandas as pd
-import pydeck as pdk
-from pymongo import MongoClient
-import os, requests, random, time
+import os
+import random
+import time
 from datetime import datetime
+from pathlib import Path
 
-st.set_page_config(layout="wide", page_title="AI-Driven Cyber Deception Dashboard")
+import numpy as np
+import pandas as pd
+import plotly.express as px
+import pydeck as pdk
+import requests
+import streamlit as st
+from pymongo import MongoClient
+
+st.set_page_config(layout="wide", page_title="AI-Driven Cyber Deception Dashboard", page_icon="🛡️")
+st.markdown(
+    """
+    <style>
+        .hero-metric {
+            padding: 1.2rem;
+            border-radius: 12px;
+            background: linear-gradient(135deg, #1f1f2e, #2f3b63);
+            color: #f8f9fa;
+            box-shadow: 0 10px 30px rgba(15, 20, 40, 0.45);
+        }
+        .hero-metric h1 {
+            font-size: 2.5rem;
+            margin-bottom: 0.2rem;
+        }
+        .hero-metric span {
+            font-size: 0.9rem;
+            opacity: 0.8;
+        }
+        .stMetric {
+            background-color: #101424;
+            border-radius: 12px;
+            padding: 1rem;
+        }
+    </style>
+    """,
+    unsafe_allow_html=True
+)
 
 # ---------- Helpers ----------
 def geoip_lookup_fallback(ip):
@@ -38,6 +72,12 @@ def ensure_geo(df):
     df["lat"] = lats; df["lon"] = lons
     return df
 
+def load_doc(path):
+    p = Path(path)
+    if not p.exists():
+        return None
+    return p.read_text()
+
 # ------------ Data loaders ------------
 @st.cache_data(ttl=10)
 def load_from_csv(path="notebooks/features_agg.csv"):
@@ -53,6 +93,45 @@ def load_from_mongo(uri="mongodb://localhost:27017"):
     cur = db.sessions_agg.find({}, {"_id":0, "session_id":1, "src_ip":1, "start":1, "reward":1, "applied_action":1, "ts":1}).sort("ts", -1)
     df = pd.DataFrame(list(cur))
     return df
+
+@st.cache_data(ttl=5)
+def load_controller_decisions(uri="mongodb://localhost:27017", limit=500):
+    client = MongoClient(uri)
+    db = client.get_database("controller_db")
+    cur = db.decisions.find({}, {"_id":0}).sort("ts", -1).limit(limit)
+    return pd.DataFrame(list(cur))
+
+@st.cache_data(ttl=30)
+def fetch_policy_health(url="http://localhost:9000/health"):
+    try:
+        resp = requests.get(url, timeout=3)
+        if resp.status_code == 200:
+            return resp.json()
+    except Exception:
+        return {"status": "unreachable", "policy_type": "unknown"}
+    return {"status": "unknown"}
+
+def action_summary(df):
+    if df is None or df.empty or "applied_action" not in df.columns:
+        return None
+    summary = df.groupby("applied_action")["reward"].agg(["mean","count"]).reset_index()
+    summary = summary.rename(columns={"mean":"avg_reward","count":"sessions"})
+    summary = summary.sort_values("avg_reward", ascending=False)
+    return summary
+
+def reward_timeseries(df):
+    if df is None or df.empty:
+        return None
+    if "start" not in df.columns:
+        return None
+    tmp = df.copy()
+    tmp["start"] = pd.to_datetime(tmp["start"], errors="coerce")
+    tmp = tmp.dropna(subset=["start"])
+    if tmp.empty:
+        return None
+    tmp = tmp.sort_values("start")
+    tmp["rolling_reward"] = tmp["reward"].rolling(window=20, min_periods=5).mean()
+    return tmp
 
 # ------------ Demo injector ------------
 def inject_demo_from_csv(mongo_uri="mongodb://localhost:27017", csv_path="notebooks/features_agg.csv", delay=0.05, count=100):
@@ -87,7 +166,7 @@ def inject_demo_from_csv(mongo_uri="mongodb://localhost:27017", csv_path="notebo
 
 # ---------------- UI pages ----------------
 st.sidebar.title("Navigation")
-page = st.sidebar.radio("Go to", ["Overview", "Attack Map", "Session Replay", "Demo Controls"])
+page = st.sidebar.radio("Go to", ["Overview", "Attack Map", "Session Replay", "Controller Telemetry", "Ethics & Ops", "Demo Controls"])
 
 # Global config
 DATA_SOURCE = st.sidebar.selectbox("Data source", ["MongoDB (live)", "CSV (static)"])
@@ -108,15 +187,44 @@ if page == "Overview":
     else:
         total = len(df)
         avg_reward = float(df["reward"].mean()) if "reward" in df.columns and len(df)>0 else 0.0
-        col1, col2 = st.columns(2)
-        col1.metric("Total Sessions", total)
-        col2.metric("Avg Reward", f"{avg_reward:.3f}")
-        st.subheader("Top actions")
         if "applied_action" in df.columns:
-            st.table(df["applied_action"].value_counts().rename_axis("action").reset_index(name="count").head(10))
-        st.subheader("Recent sessions sample")
-        show = df.head(200) if isinstance(df, pd.DataFrame) else pd.DataFrame()
-        st.dataframe(show)
+            base_mask = df["applied_action"].isin([None, "", "default"])
+        else:
+            base_mask = pd.Series([True] * len(df))
+        baseline = df.loc[base_mask, "reward"].mean() if "reward" in df.columns else float("nan")
+        lift = avg_reward - baseline if baseline == baseline else 0.0
+        col1, col2, col3 = st.columns(3)
+        col1.metric("Total Sessions", total)
+        col2.metric("Avg Reward", f"{avg_reward:.3f}", delta=f"{lift:+.3f}" if baseline == baseline else None)
+        if "downloads" in df.columns:
+            col3.metric("Downloads Captured", int(df["downloads"].sum()))
+        st.markdown(
+            f"<div class='hero-metric'><h1>{avg_reward:.2f}</h1><span>Adaptive reward (rolling mean)</span></div>",
+            unsafe_allow_html=True
+        )
+        sample_log = Path("reports/week7_live_log_sample.jsonl")
+        if sample_log.exists():
+            st.download_button("Download anonymized sample log", data=sample_log.read_text(), file_name="week7_live_log_sample.jsonl")
+        summary = action_summary(df)
+        tabs = st.tabs(["Action Intelligence", "Reward Trend", "Raw Data"])
+        with tabs[0]:
+            st.subheader("Action effectiveness")
+            if summary is not None and not summary.empty:
+                fig = px.bar(summary.head(10), x="applied_action", y="avg_reward", color="sessions",
+                             labels={"applied_action":"Action","avg_reward":"Avg Reward"}, height=400)
+                st.plotly_chart(fig, use_container_width=True)
+                st.dataframe(summary)
+            else:
+                st.info("No action data yet.")
+        with tabs[1]:
+            series = reward_timeseries(df)
+            if series is not None:
+                fig = px.line(series, x="start", y=["rolling_reward","reward"], labels={"value":"Reward","start":"Start"}, height=400)
+                st.plotly_chart(fig, use_container_width=True)
+            else:
+                st.info("Insufficient timestamps for trend chart.")
+        with tabs[2]:
+            st.dataframe(df.head(400))
 
 # -------- Attack Map page --------
 elif page == "Attack Map":
@@ -184,6 +292,44 @@ elif page == "Session Replay":
             t = e.get("timestamp") or e.get("_ts_parsed") or ""
             table.append({"ts": str(t), "event": e.get("eventid") or e.get("event"), "input": e.get("input") or e.get("command") or e.get("message")})
         st.table(pd.DataFrame(table))
+
+# -------- Controller Telemetry --------
+elif page == "Controller Telemetry":
+    st.title("Controller Telemetry & Policy Health")
+    health_url = os.getenv("CONTROLLER_HEALTH_URL", "http://localhost:9000/health")
+    health = fetch_policy_health(health_url)
+    col1, col2, col3 = st.columns(3)
+    col1.metric("Controller API", health.get("status", "unknown"))
+    col2.metric("Policy Type", health.get("policy_type", "n/a"))
+    actions_list = health.get("actions") or []
+    col3.metric("Action Space", len(actions_list))
+    decisions = load_controller_decisions(MONGO_URI)
+    if decisions is None or decisions.empty:
+        st.info("No controller decisions logged yet.")
+    else:
+        decisions["ts"] = pd.to_datetime(decisions["ts"])
+        recent = decisions.head(30)
+        unique_actions = decisions["action"].nunique()
+        exploration = unique_actions / max(len(actions_list) or 1, 1)
+        st.metric("Exploration rate", f"{exploration:.1%}")
+        timeline = px.scatter(decisions.sort_values("ts"), x="ts", y="action",
+                              size=[1.5]*len(decisions), color="action", height=350)
+        st.plotly_chart(timeline, use_container_width=True)
+        st.subheader("Latest decisions")
+        st.dataframe(recent[["ts","session_id","action","scores"]])
+
+# -------- Ethics & Ops --------
+elif page == "Ethics & Ops":
+    st.title("Safety, Anonymization & Ethics")
+    ethics_md = load_doc("docs/ethics_checklist.md")
+    live_plan = load_doc("docs/live_test_plan.md")
+    if ethics_md:
+        st.markdown("### Ethics Checklist")
+        st.markdown(ethics_md)
+    if live_plan:
+        st.markdown("### Live Test Plan")
+        st.markdown(live_plan)
+    st.markdown("Need anonymized exports? Run `python scripts/anonymize_logs.py --mongo <uri> --out reports/week7_live_log_sample.jsonl`.")
 
 # -------- Demo Controls --------
 elif page == "Demo Controls":

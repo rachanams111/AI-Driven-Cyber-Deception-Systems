@@ -8,12 +8,15 @@ import uuid
 import os
 import json
 
-from controller.bandit import LinUCB
+from controller.bandit import LinUCB, build_policy
 
 # Config
 MONGO_URI = os.environ.get("MONGO_URI", "mongodb://localhost:27017")
 MODEL_PATH = os.environ.get("MODEL_PATH", "controller/linucb.pkl")
 SCHEMA_PATH = os.environ.get("SCHEMA_PATH", "controller/feature_schema.json")
+POLICY_TYPE = os.environ.get("POLICY_TYPE", "linucb").lower()
+LINUCB_ALPHA = float(os.environ.get("LINUCB_ALPHA", "0.8"))
+THOMPSON_BETA = float(os.environ.get("THOMPSON_BETA", "0.5"))
 
 # Actions your controller can choose (start small)
 ACTIONS = [
@@ -21,8 +24,14 @@ ACTIONS = [
     "banner:os_hint",
     "service:ftp_on",
     "service:ftp_off",
+    "service:http_echo",
     "fingerprint:linux",
-    "fingerprint:windows"
+    "fingerprint:windows",
+    "filesystem:noisy_logs",
+    "decoy:finance_drop",
+    "decoy:credential_cache",
+    "latency:snappy",
+    "latency:chaff"
 ]
 
 # Connect Mongo
@@ -39,10 +48,19 @@ FEATURE_ORDER = schema.get("features_order", [])
 DIM = max(len(FEATURE_ORDER), 1)
 
 # Load or init bandit
+def _init_policy():
+    config = {"linucb": {"alpha": LINUCB_ALPHA}, "thompson": {"beta": THOMPSON_BETA}}
+    kwargs = config.get(POLICY_TYPE, {})
+    return build_policy(POLICY_TYPE, ACTIONS, DIM, **kwargs)
+
 if os.path.exists(MODEL_PATH):
     policy = LinUCB.load(MODEL_PATH)
 else:
-    policy = LinUCB(ACTIONS, DIM, alpha=0.8)
+    policy = _init_policy()
+    policy.save(MODEL_PATH)
+
+if getattr(policy, "policy_type", "linucb") != POLICY_TYPE:
+    policy = _init_policy()
     policy.save(MODEL_PATH)
 
 app = FastAPI(title="Honeypot Controller")
@@ -113,5 +131,10 @@ def report(r: ReportReq):
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "policy_saved": os.path.exists(MODEL_PATH)}
+    return {
+        "status": "ok",
+        "policy_saved": os.path.exists(MODEL_PATH),
+        "policy_type": getattr(policy, "policy_type", POLICY_TYPE),
+        "actions": ACTIONS
+    }
 

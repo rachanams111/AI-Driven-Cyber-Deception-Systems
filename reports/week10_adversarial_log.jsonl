@@ -1,0 +1,6 @@
+{"episode": 1, "mode": "scan", "action": "banner:generic", "reward": 0.38, "cumulative_reward": 0.38}
+{"episode": 2, "mode": "linger", "action": "decoy:finance_drop", "reward": 0.44, "cumulative_reward": 0.82}
+{"episode": 3, "mode": "download", "action": "latency:chaff", "reward": 0.29, "cumulative_reward": 1.11}
+
+
+
